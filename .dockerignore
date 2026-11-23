@@ -1,0 +1,32 @@
+
+# Git files
+.git
+.gitignore
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.json.key
+*.pem
+
+# Python environments
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local data and databases
+data/
+*.db
+*.sqlite
+*.parquet
+
+# Editor and system files
+.vscode/
+.DS_Store
+
+# Documentation and tests
+docs/
+tests/
