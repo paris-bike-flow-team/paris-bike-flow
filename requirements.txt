@@ -1,0 +1,10 @@
+
+requests
+pika
+psycopg[binary]
+polars
+pyarrow
+pandas
+streamlit
+pydeck
+python-dotenv
