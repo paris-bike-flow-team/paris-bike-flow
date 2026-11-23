@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pika
 import psycopg
@@ -26,9 +26,11 @@ INSERT_STATION = """
 INSERT_OBSERVATION = """
     INSERT INTO station_observations (
         source, station_id, observed_at, last_reported_at,
-        bikes_available, docks_available
+        bikes_available, docks_available,
+        mechanical_available, ebikes_available,
+        is_installed, is_renting, is_returning
     )
-    VALUES (%s, %s, %s, %s, %s, %s)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     ON CONFLICT ON CONSTRAINT unique_station_observation DO NOTHING
 """
 
@@ -36,13 +38,27 @@ INSERT_OBSERVATION = """
 def prepare_observations(snapshot):
     """Build one database row per station."""
     timestamp = snapshot.get("collected_at") or snapshot["observed_at"]
-    observed_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    observed_at = datetime.fromisoformat(timestamp)
 
     rows = []
+
     for station in snapshot["stations"]:
         last_reported = station.get("last_reported")
+        bike_types = station.get("num_bikes_available_types")
+
+        mechanical = None
+        ebikes = None
+
+        if bike_types is not None:
+            mechanical = 0
+            ebikes = 0
+
+            for bike_type in bike_types:
+                mechanical += bike_type.get("mechanical", 0)
+                ebikes += bike_type.get("ebike", 0)
+
         reported_at = (
-            datetime.fromtimestamp(int(last_reported), tz=timezone.utc)
+            datetime.fromtimestamp(int(last_reported), tz=UTC)
             if last_reported is not None
             else None
         )
@@ -55,6 +71,23 @@ def prepare_observations(snapshot):
                 reported_at,
                 int(station["num_bikes_available"]),
                 int(station["num_docks_available"]),
+                mechanical,
+                ebikes,
+                (
+                    bool(station["is_installed"])
+                    if station.get("is_installed") is not None
+                    else None
+                ),
+                (
+                    bool(station["is_renting"])
+                    if station.get("is_renting") is not None
+                    else None
+                ),
+                (
+                    bool(station["is_returning"])
+                    if station.get("is_returning") is not None
+                    else None
+                ),
             )
         )
 
@@ -107,6 +140,43 @@ def insert_missing_stations(cursor, stations):
     cursor.executemany(INSERT_STATION, rows)
 
 
+
+def handle_snapshot(channel, method, properties, body, db):
+    try:
+        snapshot = json.loads(body)
+    except json.JSONDecodeError as error:
+        print(f"Invalid JSON message: {error}", flush=True)
+        channel.basic_nack(
+            delivery_tag=method.delivery_tag,
+            requeue=False,
+        )
+        return
+
+    rows = prepare_observations(snapshot)
+
+
+    try:
+        with db.transaction(), db.cursor() as cursor:
+            insert_missing_stations(cursor, snapshot["stations"])
+            cursor.executemany(INSERT_OBSERVATION, rows)
+            inserted = cursor.rowcount
+
+    except psycopg.Error as error:
+        print(f"Database error: {error}", flush=True)
+        channel.basic_nack(
+            delivery_tag=method.delivery_tag,
+            requeue=True,
+        )
+        channel.stop_consuming()
+        return
+
+    
+    # Acknowledge the message only after PostgreSQL commits.
+    channel.basic_ack(delivery_tag=method.delivery_tag)
+    print(f"Inserted {inserted}/{len(rows)} observations", flush=True)
+
+
+
 def main():
     load_dotenv()
 
@@ -128,28 +198,20 @@ def main():
             password=os.environ["POSTGRES_PASSWORD"],
             autocommit=True,
         ) as db,
+
+        
         pika.BlockingConnection(rabbit_parameters) as rabbit,
     ):
         channel = rabbit.channel()
         channel.queue_declare(queue=QUEUE_NAME, durable=True)
         channel.basic_qos(prefetch_count=1)
 
-        def handle_snapshot(channel, method, properties, body):
-            snapshot = json.loads(body)
-            rows = prepare_observations(snapshot)
-
-            with db.transaction(), db.cursor() as cursor:
-                insert_missing_stations(cursor, snapshot["stations"])
-                cursor.executemany(INSERT_OBSERVATION, rows)
-                inserted = cursor.rowcount
-
-            # Acknowledge the message only after PostgreSQL commits.
-            channel.basic_ack(delivery_tag=method.delivery_tag)
-            print(f"Inserted {inserted}/{len(rows)} observations", flush=True)
 
         channel.basic_consume(
             queue=QUEUE_NAME,
-            on_message_callback=handle_snapshot,
+            on_message_callback=lambda ch, method, properties, body: handle_snapshot(
+                ch, method, properties, body, db
+            ),
             auto_ack=False,
         )
 
@@ -161,5 +223,7 @@ def main():
             channel.stop_consuming()
 
 
+
+        
 if __name__ == "__main__":
     main()
