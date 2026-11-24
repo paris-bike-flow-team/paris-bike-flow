@@ -86,83 +86,6 @@ def test_prepare_observations_missing_optional_fields():
 
 
 
-def test_insert_missing_stations_existing(monkeypatch):
-    """Existing stations should not trigger an API request or insertion."""
-    from streaming.consumer import insert_missing_stations
-
-    monkeypatch.setenv("GCP_PROJECT_ID", "test-project")
-    monkeypatch.setenv("BIGQUERY_DATASET", "test_dataset")
-
-    client = MagicMock()
-
-    client.query.return_value.result.return_value = [
-        MagicMock(station_id=123)
-    ]
-
-    stations = [{"station_id": 123}]
-
-    with (
-        patch("streaming.consumer.requests.get") as mock_get,
-        patch("streaming.consumer.merge_stations") as mock_merge,
-    ):
-        insert_missing_stations(client, stations)
-
-    client.query.assert_called_once()
-    mock_get.assert_not_called()
-    mock_merge.assert_not_called()
-
-
-def test_insert_missing_stations_new(monkeypatch):
-    """Missing stations should be registered using API metadata."""
-    from streaming.consumer import insert_missing_stations
-
-    monkeypatch.setenv("GCP_PROJECT_ID", "test-project")
-    monkeypatch.setenv("BIGQUERY_DATASET", "test_dataset")
-
-    client = MagicMock()
-    client.query.return_value.result.return_value = []
-
-    metadata = {
-        "data": {
-            "stations": [
-                {
-                    "station_id": 123,
-                    "stationCode": "123",
-                    "name": "Test Paris Station",
-                    "lat": 48.8566,
-                    "lon": 2.3522,
-                    "capacity": 20,
-                }
-            ]
-        }
-    }
-
-    with (
-        patch("streaming.consumer.requests.get") as mock_get,
-        patch("streaming.consumer.merge_stations") as mock_merge,
-    ):
-        mock_get.return_value.json.return_value = metadata
-
-        insert_missing_stations(client, [{"station_id": 123}])
-
-    client.query.assert_called_once()
-    mock_get.assert_called_once()
-
-    mock_merge.assert_called_once_with(
-        client,
-        [
-            {
-                "station_id": 123,
-                "station_code": "123",
-                "name": "Test Paris Station",
-                "latitude": 48.8566,
-                "longitude": 2.3522,
-                "capacity": 20,
-            }
-        ],
-    )
-
-
 def test_handle_snapshot_success():
     """Acknowledge a message after successful BigQuery processing."""
     from streaming.consumer import handle_snapshot
@@ -174,7 +97,7 @@ def test_handle_snapshot_success():
     client = MagicMock()
 
     snapshot = {
-        "observed_at": "2026-11-23T17:30:00Z",
+        "observed_at": "2026-11-23T17:30:00+00:00",
         "source": "live",
         "stations": [
             {
@@ -187,24 +110,20 @@ def test_handle_snapshot_success():
 
     body = json.dumps(snapshot).encode("utf-8")
 
-    with (
-        patch("streaming.consumer.insert_missing_stations") as mock_stations,
-        patch("streaming.consumer.merge_observations") as mock_merge,
-    ):
-        mock_merge.return_value = 1
+    with patch("streaming.consumer.write_snapshot") as mock_write:
+        mock_write.return_value = 1
 
         handle_snapshot(channel, method, None, body, client)
 
-    mock_stations.assert_called_once_with(
-        client, snapshot["stations"]
-    )
-
-    mock_merge.assert_called_once_with(
-        client, prepare_observations(snapshot)
+    mock_write.assert_called_once_with(
+        client,
+        snapshot["stations"],
+        prepare_observations(snapshot),
     )
 
     channel.basic_ack.assert_called_once_with(delivery_tag=42)
     channel.basic_nack.assert_not_called()
+
 
 
 def test_handle_snapshot_database_error():
@@ -218,7 +137,7 @@ def test_handle_snapshot_database_error():
     client = MagicMock()
 
     snapshot = {
-        "observed_at": "2026-11-23T17:30:00Z",
+        "observed_at": "2026-11-23T17:30:00+00:00",
         "source": "live",
         "stations": [
             {
@@ -231,14 +150,13 @@ def test_handle_snapshot_database_error():
 
     body = json.dumps(snapshot).encode("utf-8")
 
-    with (
-        patch("streaming.consumer.insert_missing_stations"),
-        patch(
-            "streaming.consumer.merge_observations",
-            side_effect=ServiceUnavailable("BigQuery unavailable"),
-        ),
-    ):
+    with patch(
+        "streaming.consumer.write_snapshot",
+        side_effect=ServiceUnavailable("BigQuery unavailable"),
+    ) as mock_write:
         handle_snapshot(channel, method, None, body, client)
+
+    mock_write.assert_called_once()
 
     channel.basic_nack.assert_called_once_with(
         delivery_tag=43,
@@ -247,6 +165,7 @@ def test_handle_snapshot_database_error():
 
     channel.stop_consuming.assert_called_once()
     channel.basic_ack.assert_not_called()
+
 
 
 def test_handle_snapshot_invalid_json():
@@ -261,10 +180,7 @@ def test_handle_snapshot_invalid_json():
 
     body = b"{invalid json}"
 
-    with (
-        patch("streaming.consumer.insert_missing_stations") as mock_stations,
-        patch("streaming.consumer.merge_observations") as mock_merge,
-    ):
+    with patch("streaming.consumer.write_snapshot") as mock_write:
         handle_snapshot(channel, method, None, body, client)
 
     channel.basic_nack.assert_called_once_with(
@@ -273,8 +189,7 @@ def test_handle_snapshot_invalid_json():
     )
 
     channel.basic_ack.assert_not_called()
+    channel.stop_consuming.assert_not_called()
     client.query.assert_not_called()
-    mock_stations.assert_not_called()
-    mock_merge.assert_not_called()
-
+    mock_write.assert_not_called()
 
