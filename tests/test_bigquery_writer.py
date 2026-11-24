@@ -87,7 +87,7 @@ def test_write_snapshot_success():
     client = MagicMock()
 
     stations = [{"station_id": 123}]
-    rows = [{"station_id": 123, "source": "live"}]
+    rows = [{"station_id": 123}]
 
     with (
         patch(
@@ -113,7 +113,7 @@ def test_write_snapshot_station_failure():
     client = MagicMock()
 
     stations = [{"station_id": 123}]
-    rows = [{"station_id": 123, "source": "live"}]
+    rows = [{"station_id": 123}]
 
     with (
         patch(

@@ -34,7 +34,6 @@ def test_prepare_observations():
     assert len(rows) == 1
 
     assert rows[0] == {
-        "source": "live",
         "station_id": 213688169,
         "observed_at": datetime(
             2026, 11, 23, 17, 30, tzinfo=UTC
@@ -70,8 +69,7 @@ def test_prepare_observations_missing_optional_fields():
     assert len(rows) == 1
 
     row = rows[0]
-
-    assert row["source"] == "live"
+    assert "source" not in row
     assert row["station_id"] == 123
     assert row["bikes_available"] == 0
     assert row["docks_available"] == 10

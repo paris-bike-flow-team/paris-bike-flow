@@ -1,7 +1,3 @@
--- Paris Bike Flow
--- BigQuery schema
--- Draft for team review
-
 CREATE TABLE IF NOT EXISTS stations (
     station_id INT64 NOT NULL,
     station_code STRING,
@@ -21,8 +17,7 @@ CREATE TABLE IF NOT EXISTS station_observations (
     ebikes_available INT64,
     is_installed BOOL,
     is_renting BOOL,
-    is_returning BOOL,
-    source STRING NOT NULL
+    is_returning BOOL
 )
 PARTITION BY DATE(observed_at)
-CLUSTER BY station_id, source;
+CLUSTER BY station_id;

@@ -44,7 +44,6 @@ def prepare_observations(snapshot):
 
         rows.append(
             {
-                "source": snapshot["source"],
                 "station_id": int(station["station_id"]),
                 "observed_at": observed_at.isoformat(),
                 "last_reported_at": (

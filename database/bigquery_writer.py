@@ -168,13 +168,12 @@ def merge_observations(client, rows):
             SELECT *
             FROM UNNEST(@rows)
             QUALIFY ROW_NUMBER() OVER (
-                PARTITION BY station_id, observed_at, source
+                PARTITION BY station_id, observed_at
                 ORDER BY last_reported_at DESC
             ) = 1
         ) AS source
         ON target.station_id = source.station_id
         AND target.observed_at = source.observed_at
-        AND target.source = source.source
 
         WHEN NOT MATCHED THEN
             INSERT (
@@ -187,8 +186,7 @@ def merge_observations(client, rows):
                 ebikes_available,
                 is_installed,
                 is_renting,
-                is_returning,
-                source
+                is_returning
             )
             VALUES (
                 source.station_id,
@@ -200,8 +198,7 @@ def merge_observations(client, rows):
                 source.ebikes_available,
                 source.is_installed,
                 source.is_renting,
-                source.is_returning,
-                source.source
+                source.is_returning
             )
     """
 
@@ -216,7 +213,6 @@ def merge_observations(client, rows):
         "is_installed": "BOOL",
         "is_renting": "BOOL",
         "is_returning": "BOOL",
-        "source": "STRING",
     }
 
     parameters = [
