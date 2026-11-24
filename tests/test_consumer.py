@@ -1,5 +1,7 @@
 import json
-from datetime import UTC, datetime
+
+from datetime import datetime, timezone
+UTC = timezone.utc
 from unittest.mock import MagicMock, patch
 
 import psycopg
@@ -11,7 +13,7 @@ from streaming.consumer import prepare_observations
 def test_prepare_observations():
     """Test mapping a complete Vélib' station observation."""
     snapshot = {
-        "observed_at": "2026-11-23T17:30:00Z",
+        "observed_at": "2026-11-23T17:30:00+00:00",
         "source": "live",
         "stations": [
             {
@@ -36,8 +38,10 @@ def test_prepare_observations():
     assert rows[0] == (
         "live",
         213688169,
-        datetime(2026, 11, 23, 17, 30, tzinfo=UTC),
-        datetime.fromtimestamp(1795451531, tz=UTC),
+        #datetime(2026, 11, 23, 17, 30, tzinfo=UTC),
+        #datetime.fromtimestamp(1795451531, tz=UTC),
+        datetime(2026, 11, 23, 17, 30, tzinfo=timezone.utc),
+        datetime.fromtimestamp(1795451531, tz=timezone.utc),
         8,
         27,
         7,
@@ -51,7 +55,7 @@ def test_prepare_observations():
 def test_prepare_observations_missing_optional_fields():
     """Missing optional fields should remain None."""
     snapshot = {
-        "observed_at": "2026-11-23T17:30:00Z",
+        "observed_at": "2026-11-23T17:30:00+00:00",
         "source": "live",
         "stations": [
             {
@@ -149,7 +153,7 @@ def test_handle_snapshot_success():
     cursor.rowcount = 1
 
     snapshot = {
-        "observed_at": "2026-11-23T17:30:00Z",
+        "observed_at": "2026-11-23T17:30:00+00:00",
         "source": "live",
         "stations": [
             {
@@ -191,7 +195,7 @@ def test_handle_snapshot_database_error():
     )
 
     snapshot = {
-        "observed_at": "2026-11-23T17:30:00Z",
+        "observed_at": "2026-11-23T17:30:00+00:00",
         "source": "live",
         "stations": [
             {
