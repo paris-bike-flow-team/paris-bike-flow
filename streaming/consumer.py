@@ -2,7 +2,13 @@
 
 import json
 import os
-from datetime import UTC, datetime
+# before
+# from datetime import UTC, datetime
+
+# after
+from datetime import datetime, timezone
+
+UTC = timezone.utc
 
 import pika
 import psycopg
@@ -142,10 +148,13 @@ def insert_missing_stations(cursor, stations):
 
 
 def handle_snapshot(channel, method, properties, body, db):
+    started_at = datetime.now(UTC)
+
     try:
         snapshot = json.loads(body)
     except json.JSONDecodeError as error:
         print(f"Invalid JSON message: {error}", flush=True)
+        log_failed_run(db, started_at, f"invalid_json: {error}")
         channel.basic_nack(
             delivery_tag=method.delivery_tag,
             requeue=False,
@@ -154,15 +163,26 @@ def handle_snapshot(channel, method, properties, body, db):
 
     rows = prepare_observations(snapshot)
 
-
     try:
         with db.transaction(), db.cursor() as cursor:
             insert_missing_stations(cursor, snapshot["stations"])
             cursor.executemany(INSERT_OBSERVATION, rows)
             inserted = cursor.rowcount
 
+            # Same transaction as the data: both are saved, or neither.
+            record_run(
+                cursor,
+                started_at=started_at,
+                status="success",
+                pipeline=snapshot["source"],
+                read=len(rows),
+                written=inserted,
+                duplicate=len(rows) - inserted,
+            )
+
     except psycopg.Error as error:
         print(f"Database error: {error}", flush=True)
+        log_failed_run(db, started_at, f"snapshot {snapshot['observed_at']}: {error}")
         channel.basic_nack(
             delivery_tag=method.delivery_tag,
             requeue=True,
@@ -173,8 +193,40 @@ def handle_snapshot(channel, method, properties, body, db):
     
     # Acknowledge the message only after PostgreSQL commits.
     channel.basic_ack(delivery_tag=method.delivery_tag)
-    print(f"Inserted {inserted}/{len(rows)} observations", flush=True)
+    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+    print(
+        f"[{now}] Inserted {inserted}/{len(rows)} observations "
+        f"| run logged: status=success, "
+        f"duplicates={len(rows) - inserted}",
+        flush=True,
+    )
 
+def record_run(cursor, *, started_at, status, pipeline="live",
+               read=0, written=0, invalid=0, duplicate=0, error=None):
+    """Write one finished run into ingestion_runs."""
+    cursor.execute(
+        """
+        INSERT INTO ingestion_runs (
+            pipeline, started_at, finished_at, status,
+            records_read, records_written, records_invalid,
+            records_duplicate, error_message
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (pipeline, started_at, datetime.now(UTC), status,
+         read, written, invalid, duplicate, error),
+    )
+
+
+def log_failed_run(db, started_at, error):
+    """Best effort: a failure to log must never crash the consumer."""
+    try:
+        with db.transaction(), db.cursor() as cursor:
+            record_run(cursor, started_at=started_at,
+                       status="failed", error=str(error))
+        print(f"Run logged: status=failed, error={error}", flush=True)
+    except psycopg.Error as log_error:
+        print(f"Could not record failed run: {log_error}", flush=True)
 
 
 def main():
