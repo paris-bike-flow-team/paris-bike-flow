@@ -135,17 +135,10 @@ CREATE TABLE IF NOT EXISTS station_hourly_stats (
     PRIMARY KEY (station_id, hour_start)
 );
 
-
-
--- Data aggregation policy (proposed for team approval)
+-- Data aggregation policy
 --
--- Historical observations are used to calculate hourly
--- statistics before the live pipeline's cutover time.
---
--- Live observations are used from the cutover time onward.
---
--- This prevents historical and live observations from
--- being counted twice in hourly averages.
---
--- The cutover time must be recorded explicitly.
--- Any gaps in live collection will be handled separately.
+-- For each station-hour, historical observations take priority
+-- when at least one historical observation is available.
+-- Otherwise, live observations are used.
+-- This prevents mixing historical and live samples in one hourly aggregate.
+-- Timestamps are processed in UTC as defined in docs/DATA_CONTRACT.md.
