@@ -8,3 +8,4 @@ pandas
 streamlit
 pydeck
 python-dotenv
+google-cloud-bigquery
