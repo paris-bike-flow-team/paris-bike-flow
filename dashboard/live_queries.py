@@ -1,12 +1,5 @@
-from pathlib import Path
-
 import pandas as pd
-import psycopg
-from dotenv import load_dotenv
-
-from streaming.consumer import get_postgres_config
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from dashboard.db import query_frame
 
 LATEST_STATIONS_QUERY = """
 WITH latest_snapshot AS (
@@ -46,16 +39,4 @@ ORDER BY s.name;
 
 def get_latest_stations() -> pd.DataFrame:
     """Retrieve the latest station availability and metadata."""
-    load_dotenv(PROJECT_ROOT / ".env")
-
-    with (
-        psycopg.connect(**get_postgres_config()) as conn,
-        conn.cursor() as cursor,
-    ):
-        cursor.execute("SET LOCAL statement_timeout = '15s';")
-        cursor.execute(LATEST_STATIONS_QUERY)
-
-        records = cursor.fetchall()
-        columns = [column.name for column in cursor.description]
-
-    return pd.DataFrame(records, columns=columns)
+    return query_frame(LATEST_STATIONS_QUERY)
