@@ -8,3 +8,5 @@ pandas
 streamlit
 pydeck
 python-dotenv
+cloud-sql-python-connector[psycopg]
+huggingface-hub
