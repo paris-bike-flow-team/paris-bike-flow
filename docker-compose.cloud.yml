@@ -91,7 +91,7 @@ services:
 
     restart: unless-stopped
 
-  # 5. Streamlit — temporary live dashboard
+  # 5. Streamlit — live map and historical charts
   dashboard:
     image: paris-bike-flow:cloud
 
@@ -100,7 +100,7 @@ services:
       - -m
       - streamlit
       - run
-      - dashboard/live_preview.py
+      - dashboard/app.py
       - --server.address=0.0.0.0
       - --server.port=8501
 
