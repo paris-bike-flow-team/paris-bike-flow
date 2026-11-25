@@ -44,6 +44,7 @@ def create_snapshot(stations):
     # Package all station records into one message
     snapshot = {
         "observed_at": observed_at,
+        "source": "live",
         "stations": stations,
     }
 
@@ -92,6 +93,18 @@ def publish_snapshot(snapshot):
         connection.close()
 
 
+# if __name__ == "__main__":
+#     stations = fetch_station_status()
+#     snapshot = create_snapshot(stations)
+
+#     print(f"Snapshot timestamp: {snapshot['observed_at']}")
+#     print(f"Source: {snapshot['source']}")
+#     print(f"Stations in snapshot: {len(snapshot['stations'])}")
+#     print(f"First station: {snapshot['stations'][0]}")
+
+#     message = json.dumps(snapshot).encode("utf-8")
+#     print(f"RabbitMQ message size: {len(message):,} bytes")
+#     publish_snapshot(snapshot)
 
 if __name__ == "__main__":
     load_dotenv()
