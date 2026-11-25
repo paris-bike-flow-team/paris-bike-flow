@@ -1,11 +1,13 @@
-import time
 import json
 import os
-from datetime import UTC, datetime
+import time
+from datetime import datetime, timezone
 
 import pika
 import requests
 from dotenv import load_dotenv
+
+UTC = timezone.utc  # noqa: UP017
 
 # Vélib' API endpoint containing live availability for all stations
 VELIB_STATUS_URL = (

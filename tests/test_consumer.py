@@ -1,17 +1,21 @@
 import json
-
 from datetime import datetime, timezone
-UTC = timezone.utc
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import psycopg
 import pytest
 
-from streaming.consumer import prepare_observations
+from streaming.consumer import (
+    get_postgres_config,
+    handle_snapshot,
+    prepare_observations,
+)
+
+UTC = timezone.utc  # noqa: UP017
 
 
 def test_prepare_observations():
-    """Test mapping a complete Vélib' station observation."""
+    """Test mapping a complete Vélib station to the cloud schema."""
     snapshot = {
         "observed_at": "2026-11-23T17:30:00+00:00",
         "source": "live",
@@ -34,22 +38,24 @@ def test_prepare_observations():
 
     rows = prepare_observations(snapshot)
 
+    expected_ts = int(
+        datetime(2026, 11, 23, 17, 30, tzinfo=UTC).timestamp()
+    )
+
     assert len(rows) == 1
     assert rows[0] == (
-        "live",
+        expected_ts,
         213688169,
-        #datetime(2026, 11, 23, 17, 30, tzinfo=UTC),
-        #datetime.fromtimestamp(1795451531, tz=UTC),
-        datetime(2026, 11, 23, 17, 30, tzinfo=timezone.utc),
-        datetime.fromtimestamp(1795451531, tz=timezone.utc),
         8,
         27,
         7,
         1,
-        True,
-        True,
-        False,
+        1795451531,
+        1,
+        1,
+        0,
     )
+
 
 
 def test_prepare_observations_missing_optional_fields():
@@ -68,88 +74,66 @@ def test_prepare_observations_missing_optional_fields():
 
     rows = prepare_observations(snapshot)
 
+    expected_ts = int(
+        datetime(2026, 11, 23, 17, 30, tzinfo=UTC).timestamp()
+    )
+
     assert len(rows) == 1
-
-    row = rows[0]
-
-    assert row[0] == "live"
-    assert row[1] == 123
-    assert row[4] == 0
-    assert row[5] == 10
-
-    # Optional fields should remain None
-    assert row[3] is None
-    assert row[6:] == (None, None, None, None, None)
-
-
-
-
-def test_insert_missing_stations_existing():
-    """Existing stations should not trigger an API request or insertion."""
-    from streaming.consumer import insert_missing_stations
-
-    cursor = MagicMock()
-    cursor.fetchall.return_value = [(123,)]
-
-    stations = [{"station_id": 123}]
-
-    with patch("streaming.consumer.requests.get") as mock_get:
-        insert_missing_stations(cursor, stations)
-
-    cursor.execute.assert_called_once()
-    cursor.executemany.assert_not_called()
-    mock_get.assert_not_called()
+    assert rows[0] == (
+        expected_ts,
+        123,
+        0,
+        10,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
 
 
-
-def test_insert_missing_stations_new():
-    """Missing stations should be registered using API metadata."""
-    from streaming.consumer import insert_missing_stations
-
-    cursor = MagicMock()
-    cursor.fetchall.return_value = []  # No stations exist yet
-
-    metadata = {
-        "data": {
-            "stations": [
-                {
-                    "station_id": 123,
-                    "stationCode": "123",
-                    "name": "Test Paris Station",
-                    "lat": 48.8566,
-                    "lon": 2.3522,
-                    "capacity": 20,
-                }
-            ]
-        }
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        "2026-11-23T17:30:00Z",
+        "2026-11-23T17:30:00+00:00",
+        "2026-11-23T18:30:00+01:00",
+    ],
+)
+def test_prepare_observations_timestamp_formats(timestamp):
+    """Equivalent timestamps should produce the same Unix timestamp."""
+    snapshot = {
+        "observed_at": timestamp,
+        "source": "live",
+        "stations": [
+            {
+                "station_id": 123,
+                "num_bikes_available": 5,
+                "num_docks_available": 10,
+            }
+        ],
     }
 
-    with patch("streaming.consumer.requests.get") as mock_get:
-        mock_get.return_value.json.return_value = metadata
+    rows = prepare_observations(snapshot)
 
-        insert_missing_stations(cursor, [{"station_id": 123}])
+    expected_ts = int(
+        datetime(2026, 11, 23, 17, 30, tzinfo=UTC).timestamp()
+    )
 
-    mock_get.assert_called_once()
-    cursor.executemany.assert_called_once()
+    assert rows[0][0] == expected_ts
 
-    query, rows = cursor.executemany.call_args.args
-
-    assert "INSERT INTO stations" in query
-    assert rows == [(123, "123", "Test Paris Station", 48.8566, 2.3522, 20)]
 
 
 
 def test_handle_snapshot_success():
     """Acknowledge a message after successful database processing."""
-    from streaming.consumer import handle_snapshot
-
     channel = MagicMock()
     method = MagicMock()
     method.delivery_tag = 42
 
     db = MagicMock()
     cursor = db.cursor.return_value.__enter__.return_value
-    cursor.fetchall.return_value = [(123,)]
     cursor.rowcount = 1
 
     snapshot = {
@@ -171,13 +155,95 @@ def test_handle_snapshot_success():
     cursor.executemany.assert_called_once()
     query, rows = cursor.executemany.call_args.args
 
-    assert "INSERT INTO station_observations" in query
+    assert "INSERT INTO public.snapshots" in query
+    assert "ON CONFLICT (station_id, src_ts) DO NOTHING" in query
     assert len(rows) == 1
-    assert len(rows[0]) == 11
+    assert len(rows[0]) == 10
 
     db.transaction.assert_called_once()
     channel.basic_ack.assert_called_once_with(delivery_tag=42)
+    channel.basic_nack.assert_not_called()
 
+
+def test_handle_snapshot_ack_after_commit():
+    """Acknowledge only after the database transaction commits."""
+    channel = MagicMock()
+    method = MagicMock()
+    method.delivery_tag = 45
+
+    db = MagicMock()
+    cursor = db.cursor.return_value.__enter__.return_value
+    cursor.rowcount = 1
+
+    transaction = db.transaction.return_value
+
+    events = []
+
+    transaction.__exit__.side_effect = (
+        lambda *args: events.append("commit")
+    )
+
+    channel.basic_ack.side_effect = (
+        lambda **kwargs: events.append("ack")
+    )
+
+    snapshot = {
+        "observed_at": "2026-11-23T17:30:00+00:00",
+        "source": "live",
+        "stations": [
+            {
+                "station_id": 123,
+                "num_bikes_available": 5,
+                "num_docks_available": 10,
+            }
+        ],
+    }
+
+    body = json.dumps(snapshot).encode("utf-8")
+
+    handle_snapshot(channel, method, None, body, db)
+
+    assert events == ["commit", "ack"]
+    channel.basic_ack.assert_called_once_with(delivery_tag=45)
+
+
+
+def test_handle_snapshot_duplicate(capsys):
+    """Duplicate observations should be acknowledged without reinsertion."""
+    channel = MagicMock()
+    method = MagicMock()
+    method.delivery_tag = 46
+
+    db = MagicMock()
+    cursor = db.cursor.return_value.__enter__.return_value
+
+    # PostgreSQL skips the existing observation.
+    cursor.rowcount = 0
+
+    snapshot = {
+        "observed_at": "2026-11-23T17:30:00+00:00",
+        "source": "live",
+        "stations": [
+            {
+                "station_id": 123,
+                "num_bikes_available": 5,
+                "num_docks_available": 10,
+            }
+        ],
+    }
+
+    body = json.dumps(snapshot).encode("utf-8")
+
+    handle_snapshot(channel, method, None, body, db)
+
+    cursor.executemany.assert_called_once()
+    channel.basic_ack.assert_called_once_with(delivery_tag=46)
+    channel.basic_nack.assert_not_called()
+
+    output = capsys.readouterr().out
+
+    assert "Inserted 0/1 observations" in output
+    assert "duplicates=1" in output
 
 
 
@@ -241,78 +307,51 @@ def test_handle_snapshot_invalid_json():
     db.transaction.assert_not_called()
 
 
-# def test_process_message_success():
-#     snapshot = {
-#         "observed_at": "2026-11-23T17:30:00+00:00",
-#         "source": "live",
-#         "stations": [
-#             {
-#                 "station_id": 123,
-#                 "num_bikes_available": 5,
-#                 "num_docks_available": 10,
-#             }
-#         ],
-#     }
-
-#     channel = MagicMock()
-#     method = MagicMock()
-#     method.delivery_tag = 42
-
-#     body = json.dumps(snapshot).encode("utf-8")
-
-#     with (
-#         patch("streaming.consumer.psycopg.connect") as mock_connect,
-#         patch("streaming.consumer.save_snapshot") as mock_save,
-#     ):
-#         process_message(channel, method, body)
-
-#     mock_connect.assert_called_once()
-#     mock_save.assert_called_once()
-#     channel.basic_ack.assert_called_once_with(delivery_tag=42)
-#     channel.basic_nack.assert_not_called()
 
 
+@pytest.mark.parametrize("target", ["local", "cloud"])
+def test_get_postgres_config(monkeypatch, target):
+    """Select the correct PostgreSQL connection configuration."""
+    monkeypatch.setenv("POSTGRES_TARGET", target)
 
-# def test_process_message_database_error():
-#     snapshot = {
-#         "observed_at": "2026-11-23T17:30:00+00:00",
-#         "source": "live",
-#         "stations": [],
-#     }
+    monkeypatch.setenv("POSTGRES_HOST", "localhost")
+    monkeypatch.setenv("POSTGRES_PORT", "5432")
+    monkeypatch.setenv("POSTGRES_DB", "paris_bike_flow")
+    monkeypatch.setenv("POSTGRES_USER", "local_user")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "local_test_password")
 
-#     channel = MagicMock()
-#     method = MagicMock()
-#     method.delivery_tag = 43
+    monkeypatch.setenv("CLOUD_POSTGRES_HOST", "127.0.0.1")
+    monkeypatch.setenv("CLOUD_POSTGRES_PORT", "5433")
+    monkeypatch.setenv("CLOUD_POSTGRES_DB", "velib")
+    monkeypatch.setenv("CLOUD_POSTGRES_USER", "cloud_user")
+    monkeypatch.setenv(
+        "CLOUD_POSTGRES_PASSWORD", "cloud_test_password"
+    )
 
-#     body = json.dumps(snapshot).encode("utf-8")
+    config = get_postgres_config()
 
-#     with patch(
-#         "streaming.consumer.psycopg.connect",
-#         side_effect=psycopg.OperationalError("Database unavailable"),
-#     ):
-#         process_message(channel, method, body)
-
-#     channel.basic_ack.assert_not_called()
-#     channel.basic_nack.assert_called_once_with(
-#         delivery_tag=43,
-#         requeue=True,
-#     )
-#     channel.stop_consuming.assert_called_once()
+    if target == "cloud":
+        assert config == {
+            "host": "127.0.0.1",
+            "port": 5433,
+            "dbname": "velib",
+            "user": "cloud_user",
+            "password": "cloud_test_password",
+        }
+    else:
+        assert config == {
+            "host": "localhost",
+            "port": 5432,
+            "dbname": "paris_bike_flow",
+            "user": "local_user",
+            "password": "local_test_password",
+        }
 
 
 
-# def test_process_message_invalid_json():
-#     channel = MagicMock()
-#     method = MagicMock()
-#     method.delivery_tag = 44
+def test_get_postgres_config_invalid_target(monkeypatch):
+    """Reject an unsupported database target."""
+    monkeypatch.setenv("POSTGRES_TARGET", "invalid")
 
-#     body = b"{invalid json}"
-
-#     process_message(channel, method, body)
-
-#     channel.basic_ack.assert_not_called()
-#     channel.basic_nack.assert_called_once_with(
-#         delivery_tag=44,
-#         requeue=True,
-#     )
-#     channel.stop_consuming.assert_called_once()    
+    with pytest.raises(ValueError, match="Invalid POSTGRES_TARGET"):
+        get_postgres_config()
