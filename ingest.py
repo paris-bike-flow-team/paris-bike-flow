@@ -29,7 +29,6 @@ REGION = "europe-north1"
 INSTANCE = "velib-db"
 DB = "velib"
 HF_REPO = "angelosaadeh/velib"
-DB_PASSWORD = os.environ["DB_PASSWORD"]
 SCHEMA_FILE = Path(__file__).parent / "schema.sql"
 
 COLUMNS = [
