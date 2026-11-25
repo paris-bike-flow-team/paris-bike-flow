@@ -1,0 +1,18 @@
+[project]
+name = "sql-ingest"
+version = "0.1.0"
+description = ""
+authors = [
+    {name = "Freya Casier",email = "freyacasier@hotmail.com"}
+]
+requires-python = ">=3.12"
+dependencies = [
+    "cloud-sql-python-connector[psycopg] (>=1.24.1,<2.0.0)",
+    "polars (>=2.1.0,<3.0.0)",
+    "huggingface-hub (>=2.4.0,<3.0.0)"
+]
+
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
