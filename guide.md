@@ -1,16 +1,26 @@
 # Velib → Cloud SQL PostgreSQL ingest — project guide
 
 End-to-end pipeline: **service-account–authenticated Python script** reads Velib bike-availability snapshots and bulk-loads them into a Cloud SQL PostgreSQL database, with a second script to query the data back.
+**Historical ingestion:** Hugging Face Parquet files →
+Python (Polars + Cloud SQL Connector) →
+Cloud SQL PostgreSQL.
 
-**Architecture in one line:** Vélib observability API → parquet files (static test rows during setup) → Python (Polars + Cloud SQL Connector) → Cloud SQL PostgreSQL (`velib-db`), authenticated by a GCP service-account JSON key.
+**Live streaming:** Vélib API → Python producer →
+RabbitMQ → Python consumer → Cloud SQL PostgreSQL →
+Streamlit dashboard.
 
+Both pipelines share the authoritative `database/schema.sql`
+and use the same `public.snapshots` table.
 ---
 
 ## 0. Prerequisites
 
-- A GCP project with billing enabled (here: `concise-voice-512811-s1`)
+- A GCP (Google Cloud Platform) project with billing enabled
+  (here: `concise-voice-512811-s1`)
 - Google Cloud CLI (`gcloud`) installed
-- Python 3.12, managed by Poetry inside the project folder
+- Python 3.12 with a virtual environment (`.venv`)
+- Python dependencies managed through `requirements.txt`
+- Docker and Docker Compose for local integration testing
 
 ## 1. Create the Cloud SQL PostgreSQL instance
 
@@ -35,6 +45,12 @@ gcloud sql users set-password postgres --instance=velib-db --password="YOUR_PASS
 
 > Note: a wrong or lost DB password is always fixed with `users set-password` — never by deleting the instance.
 
+> **Important:** The shared Cloud SQL instance already exists.
+> These commands are retained for infrastructure setup
+> reference only. Do not recreate the instance or reset
+> its password without coordinating with the team.
+
+
 ## 2. Create the service account and its key
 
 ```bash
@@ -51,281 +67,245 @@ gcloud projects add-iam-policy-binding concise-voice-512811-s1 \
 - `key.json` is a long-lived credential: add it to `.gitignore` immediately, never commit or share it. To revoke: `gcloud iam service-accounts keys delete <KEY_ID> --iam-account=...`.
 - Two identity layers, both used by the final code: the JSON key authenticates the Python **Cloud SQL Connector** to Google Cloud (opens an encrypted tunnel in-process, no proxy binary needed); the **PostgreSQL** login is then a normal `postgres` user + password. *(An alternative passwordless design, IAM database authentication, exists — creating an IAM service-account DB user with `gcloud sql users create velib-ingest --instance=velib-db --type=cloud_iam_service_account` and connecting with `enable_iam_auth=True` — but this project uses the postgres-user approach.)*
 
-## 3. Project setup with Poetry
 
-Create the project folder, then initialize Poetry inside it:
+## 3. Project setup
+
+The Paris Bike Flow project uses a shared `requirements.txt`
+for Python dependency management.
+
+Create a virtual environment if one does not already exist:
 
 ```bash
-mkdir -p paris-bike-flow
-cd paris-bike-flow
-
-poetry config virtualenvs.in-project true --local   # venv lives in .venv/ inside the folder
-poetry init                                          # creates pyproject.toml
-poetry add "cloud-sql-python-connector[psycopg]" polars huggingface_hub
+python3 -m venv .venv
 ```
 
-Commit `pyproject.toml`, `poetry.toml` and `poetry.lock`; ignore `.venv/` and `key.json`.
+Activate the virtual environment:
+
+```bash
+source .venv/bin/activate
+```
+
+Install project dependencies:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+Historical ingestion requires:
+
+- cloud-sql-python-connector[psycopg]
+- polars
+- huggingface-hub
+
+These dependencies are included in `requirements.txt`.
+
+Never commit `.venv/`, `.env`, `key.json` or other credentials.
+
+
 
 ## 4. Files
 
-Folder layout:
+Relevant project structure:
 
-```
+```text
 paris-bike-flow/
-├── schema.sql
+├── database/
+│   ├── schema.sql
+│   └── stations_schema.sql
+├── dashboard/
+├── streaming/
 ├── ingest.py
-├── query.py
-├── key.json          # never committed
-├── pyproject.toml
-└── poetry.lock
+├── requirements.txt
+├── docker-compose.yml
+├── key.json             # never committed
+└── guide.md
 ```
 
-### schema.sql
+### database/schema.sql
 
-```sql
-CREATE TABLE IF NOT EXISTS snapshots (
-    src_ts        BIGINT    NOT NULL,
-    station_id    BIGINT    NOT NULL,
-    bikes         SMALLINT,
-    docks         SMALLINT,
-    mechanical    SMALLINT,
-    ebike         SMALLINT,
-    last_reported BIGINT,
-    is_installed  SMALLINT,
-    is_renting    SMALLINT,
-    is_returning  SMALLINT
-);
+[View database schema](database/schema.sql)
 
-CREATE INDEX IF NOT EXISTS idx_snapshots_station_ts
-    ON snapshots (station_id, src_ts);
-```
+This is the authoritative PostgreSQL schema shared by
+historical ingestion and live streaming.
 
-Type mapping: source ints int64/int16/int8 map to Postgres `BIGINT`/`SMALLINT`/`SMALLINT` — Postgres has no 8-bit int (its `int8` *means* bigint). Timestamps stay as raw epoch ints; convert at read time with `TO_TIMESTAMP(src_ts)`. `IF NOT EXISTS` makes the schema idempotent.
+The snapshots table contains ten columns:
+
+- src_ts
+- station_id
+- bikes
+- docks
+- mechanical
+- ebike
+- last_reported
+- is_installed
+- is_renting
+- is_returning
+
+The schema includes two indexes:
+
+- idx_snapshots_station_ts: supports station and timestamp queries.
+- uq_snapshots_station_ts: prevents duplicate observations
+  for the same station and timestamp.
+
+Type mapping: source int64/int16/int8 values map to
+PostgreSQL BIGINT/SMALLINT/SMALLINT.
+
+Timestamps are stored as Unix seconds (UTC) and can be
+converted at query time using TO_TIMESTAMP(src_ts).
 
 ### ingest.py
 
-```python
-# Ingests Velib parquet snapshots into Cloud SQL PostgreSQL.
-# Auth: SA JSON key opens the Connector tunnel; postgres user/password login.
+[View historical ingestion script](ingest.py)
 
-import io
-from pathlib import Path
+Responsible for loading historical Vélib' Parquet files
+from Hugging Face into Cloud SQL PostgreSQL.
 
-import polars as pl
-import psycopg
-from google.oauth2 import service_account
-from google.cloud.sql.connector import Connector
-from huggingface_hub import HfApi, hf_hub_download
+The ingestion process:
 
-# ------------- configuration -------------
-KEY_PATH = "key.json"
-PROJECT = "concise-voice-512811-s1"
-REGION = "europe-north1"
-INSTANCE = "velib-db"
-DB = "velib"
-HF_REPO = "angelosaadeh/velib"
-DB_PASSWORD = "YOUR_PASSWORD"          # better: os.environ["DB_PASSWORD"]
-SCHEMA_FILE = Path(__file__).parent / "schema.sql"
+1. Discover and download historical Parquet files.
+2. Validate the source schema.
+3. Connect to Cloud SQL PostgreSQL.
+4. Apply the shared database schema.
+5. Process each daily file independently.
+6. Bulk load records into a temporary staging table using COPY.
+7. Insert new records into public.snapshots using
+   ON CONFLICT (station_id, src_ts) DO NOTHING.
+8. Commit the transaction and automatically drop the staging table.
+9. Report the actual number of newly inserted rows.
 
-COLUMNS = [
-    "src_ts", "station_id", "bikes", "docks", "mechanical", "ebike",
-    "last_reported", "is_installed", "is_renting", "is_returning",
-]
+Each file is processed in its own transaction.
+Failed transactions are rolled back without leaving
+partially inserted records.
+
+Duplicate observations are skipped, allowing historical
+ingestion to be safely repeated.
 
 
-def get_connection():
-    creds = service_account.Credentials.from_service_account_file(KEY_PATH)
-    connector = Connector(credentials=creds)
-    return connector.connect(
-        f"{PROJECT}:{REGION}:{INSTANCE}",
-        "psycopg",
-        user="postgres",
-        password=DB_PASSWORD,
-        db=DB,
-    )
+### requirements.txt
+
+[View project dependencies](requirements.txt)
+
+Contains the shared Python dependencies for historical
+ingestion, live streaming, database connectivity,
+dashboard visualization and testing.
+
+### Authentication
+
+The historical ingestion script currently uses the
+Cloud SQL Python Connector with service account credentials.
+
+Database passwords must be supplied through environment
+variables.
+
+Never commit key.json, .env or other credentials.
+
+Standardizing authentication across all project services
+is a future improvement.
 
 
-def load_parquet_frames():
-    """Download the daily snapshot files (cached) and return the paths."""
-    api = HfApi()
-    file_list = api.list_repo_files(HF_REPO, repo_type="dataset")
-    parquet_files = sorted(
-        f for f in file_list
-        if f.startswith("snapshots/") and f.endswith(".parquet")
-    )
-
-    local_paths = [
-        hf_hub_download(repo_id=HF_REPO, repo_type="dataset", filename=f)
-        for f in parquet_files
-    ]
-
-    # fail loudly on any future layout change, instead of a cryptic scan error
-    bad = [f for f in local_paths if set(pl.read_parquet_schema(f)) != set(COLUMNS)]
-    if bad:
-        raise ValueError(f"Schema mismatch in {len(bad)} file(s): {bad[:3]}")
-
-    return local_paths
-
-
-def apply_schema(conn):
-    with conn.cursor() as cur:
-        cur.execute(SCHEMA_FILE.read_text())
-    conn.commit()
-
-
-def copy_file(conn, path):
-    """COPY one day's parquet into snapshots: its own transaction.
-
-    ~2M rows / ~150MB CSV per file — bounded memory, visible progress,
-    resumable after interruption. An interrupted COPY rolls back
-    entirely, so a failed file never leaves partial data behind.
-    """
-    df = pl.read_parquet(path).select(COLUMNS)
-    buf = io.BytesIO()
-    df.write_csv(buf)
-
-    with conn.cursor() as cur:
-        with cur.copy(
-            f"COPY snapshots ({', '.join(COLUMNS)}) "
-            f"FROM STDIN WITH (FORMAT csv, HEADER true)"
-        ) as copy:
-            copy.write(buf.getvalue())
-    conn.commit()
-    return df.height
-
-
-def main():
-    local_paths = load_parquet_frames()
-    print(f"Ingesting {len(local_paths)} snapshot files from {HF_REPO}")
-
-    conn = get_connection()
-    try:
-        apply_schema(conn)
-
-        total = 0
-        for i, path in enumerate(local_paths, 1):
-            n = copy_file(conn, path)
-            total += n
-            print(f"  [{i}/{len(local_paths)}] {path}: {n:,} rows committed")
-
-        with conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) FROM snapshots")
-            n_db = cur.fetchone()[0]
-        print(f"DB now holds {n_db:,} rows")
-        assert n_db >= total, "row count mismatch after ingest"
-    finally:
-        conn.close()
-
-
-if __name__ == "__main__":
-    main()
-```
-
-### query.py
-
-```python
-# Runs a SQL query against snapshots and prints an aligned table to the
-# terminal. Same auth chain as ingest.py.
-
-from google.oauth2 import service_account
-from google.cloud.sql.connector import Connector
-
-KEY_PATH = "key.json"
-PROJECT = "concise-voice-512811-s1"
-REGION = "europe-north1"
-INSTANCE = "velib-db"
-DB = "velib"
-DB_PASSWORD = "YOUR_PASSWORD"          # better: os.environ["DB_PASSWORD"]
-
-
-def get_connection():
-    creds = service_account.Credentials.from_service_account_file(KEY_PATH)
-    connector = Connector(credentials=creds)
-    return connector.connect(
-        f"{PROJECT}:{REGION}:{INSTANCE}",
-        "psycopg",
-        user="postgres",
-        password=DB_PASSWORD,
-        db=DB,
-    )
-
-
-QUERY = """
-SELECT
-    station_id,
-    TO_CHAR(TO_TIMESTAMP(src_ts), 'YYYY-MM-DD HH24:MI:SS') AS read_at,
-    bikes,
-    mechanical,
-    ebike,
-    docks
-FROM snapshots
-ORDER BY src_ts
-"""
-
-
-def main():
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(QUERY)
-            rows = cur.fetchall()
-            cols = [d.name for d in cur.description]
-
-        if not rows:
-            print("No rows in snapshots yet — run ingest.py first.")
-            return
-
-        widths = [max(len(str(c)), *(len(str(r[i])) for r in rows)) for i, c in enumerate(cols)]
-        print("  ".join(str(c).ljust(w) for c, w in zip(cols, widths)))
-        print("  ".join("-" * w for w in widths))
-        for r in rows:
-            print("  ".join(str(v).ljust(w) for v, w in zip(r, widths)))
-        print(f"\n{len(rows)} row(s)")
-    finally:
-        conn.close()
-
-
-if __name__ == "__main__":
-    main()
-```
 
 ## 5. Run
 
+Activate the existing virtual environment:
+
 ```bash
-poetry run python ingest.py
-# Ingesting 28 snapshot files from angelosaadeh/velib
-#   [1/28] .../2026-10-27.parquet: 2,130,000 rows committed
-#   ...
-#   [28/28] .../2026-11-23.parquet: 2,050,000 rows committed
-# DB now holds 58,948,993 rows
+source .venv/bin/activate
 ```
 
-Each file is its own transaction with progress printed per file; the loads are
-cached after the first download. `poetry run python query.py` spot-checks rows
-afterwards. Re-running ingest appends the same rows again — `TRUNCATE
-snapshots;` first if a clean run is wanted.
+Ensure database credentials and Cloud SQL authentication
+are configured before running ingestion.
 
-> **Timing note:** ~59M rows into a shared-core `db-f1-micro` takes several
-> hours (roughly 5–10 minutes per daily file). For the one-time backfill it is
-> often worth temporarily sizing up
-> (`gcloud sql instances patch velib-db --tier=db-custom-2-7680`, load, then
-> patch back down to `db-f1-micro`) — the daily incremental updates afterwards
-> are single-file and fast on the micro tier.
+```bash
+python ingest.py
+```
+
+Example output:
+
+```text
+Ingesting 28 snapshot files from angelosaadeh/velib
+[1/28] .../2026-10-27.parquet: 2,130,000 new rows inserted
+...
+Total new rows inserted: 58,948,993
+```
+
+Each daily file is processed in its own transaction:
+
+1. Load the Parquet data into a temporary staging table using COPY.
+2. Insert new observations into public.snapshots.
+3. Skip duplicates using ON CONFLICT DO NOTHING.
+4. Commit the transaction.
+5. Automatically remove the temporary staging table.
+
+The unique index on (station_id, src_ts) prevents duplicate
+observations across historical and live ingestion.
+
+Re-running ingestion is safe. Previously inserted observations
+are skipped, and only new observations are inserted.
+
+If all observations already exist, the number of newly
+inserted rows will be zero.
+
+**Do not truncate the shared snapshots table.**
+
+
+### Performance
+
+The initial historical backfill contains approximately
+59 million rows and may take several hours.
+
+Any changes to Cloud SQL instance sizing must be coordinated
+with the team to avoid unnecessary costs and interruptions.
 
 ## 6. Moving to production (next steps)
 
-1. **Secrets**: move `DB_PASSWORD` to an environment variable (`os.environ["DB_PASSWORD"]`).
-2. **Automated runs**: run as a Cloud Run job with the service account attached — then even `key.json` disappears (Workload Identity provides credentials natively). Set `HF_TOKEN` on the hub downloads for higher rate limits.
-3. **Scale**: with ~1400 stations polled per minute (~2M rows/day), the `(station_id, src_ts)` index already in `schema.sql` is what keeps session-style queries fast. Incremental loads ingest only the previous day's file rather than the whole history.
+1. **Secrets:** Use environment variables for database credentials.
+   Never commit service account keys or passwords.
+
+2. **Authentication:** Standardize cloud authentication across
+   historical ingestion and live streaming services.
+
+3. **Automated runs:** Schedule historical ingestion using
+   a dedicated cloud job or another agreed scheduling mechanism.
+
+4. **Schema management:** Use `database/schema.sql` as the
+   single authoritative schema for historical and live observations.
+
+5. **Duplicate prevention:** Maintain the unique index
+   `uq_snapshots_station_ts` on `(station_id, src_ts)`.
+
+6. **Incremental ingestion:** Implement daily file selection
+   to avoid reprocessing the entire historical dataset.
+
+7. **Monitoring:** Track inserted rows, ingestion failures,
+   pipeline reliability and data freshness.
+
+8. **Deployment:** Deploy the application to a shared Google
+   Cloud VM (Virtual Machine) after successful integration testing.
 
 ## 7. Troubleshooting quick reference
 
 | Symptom | Meaning | Fix |
 |---|---|---|
-| `Invalid Tier (db-f1-micro) for ENTERPRISE_PLUS` | project defaults to Enterprise Plus | add `--edition=enterprise` || `does not have permission ... (cloudsql.admin)` while logged in as SA | service accounts can create-tunnel/connect but not manage instances | `gcloud config set account you@gmail.com` for admin ops, switch back after |
-| `bind: address already in use` on proxy port | port 5432 occupied (usually local Postgres) | use another port, or stop the local service |
-| `password authentication failed` at connect | wrong DB password / user mismatch | `gcloud sql users set-password`, check `user=` value |
-| `SchemaError: extra column in file` on `scan_parquet` | dataset repo gained a file with a different schema (e.g. the `bike_ride/` table) | filter downloads to `snapshots/*.parquet`; the schema guard in `download_snapshot_files()` fails loudly instead |
-| script silent for a long time after "Loaded N rows" | the COPY of ~59M rows into `db-f1-micro` takes hours — it is working, not hung | wait, watch per-file progress (current versions print per file), or temporarily size up the tier during backfill |
-| `PQcancel() connect() failed` traceback after Ctrl-C | you interrupted a COPY; the messy traceback is just failed cleanup of the cancel request | no partial data — COPY is atomic and rolled back; use the per-file version to see progress and resume |
-| SyntaxError on a fine-looking line | missing comma on the line *above* | check the previous line |
+| Invalid Tier (db-f1-micro) for ENTERPRISE_PLUS | Instance edition does not support the selected tier | Use `--edition=enterprise` when creating the instance |
+| Permission denied in Google Cloud | Missing IAM (Identity and Access Management) permissions | Verify the active account and request the required permissions |
+| Address already in use | Another service occupies the selected port | Check running services and use an available port |
+| Password authentication failed | Incorrect database credentials | Verify the database user and `DB_PASSWORD` |
+| KeyError: DB_PASSWORD | Required environment variable is missing | Set `DB_PASSWORD` before running ingestion |
+| ModuleNotFoundError | Required dependency is missing | Activate `.venv` and install `requirements.txt` |
+| Schema mismatch | Unexpected source columns | Inspect the Parquet schema and validate against `COLUMNS` |
+| Schema file not found | Incorrect schema path | Verify `database/schema.sql` exists |
+| Unique constraint violation | Existing duplicate data or incorrect insertion logic | Inspect duplicate records and verify the staging-table implementation |
+| Zero new rows inserted | All observations in the processed file may already exist | Expected when reprocessing previously loaded data |
+| Ingestion interrupted | Current file transaction may have failed | Verify the transaction outcome and restart ingestion |
+| Historical ingestion is slow | Large dataset or limited database resources | Monitor per-file progress and coordinate resource changes with the team |
+| Query consumes too much memory | Too many rows retrieved at once | Use WHERE filters and LIMIT |
+| Dashboard data is stale | Streaming pipeline may be interrupted | Check producer, RabbitMQ, consumer and database connectivity |
+
+### Important safety rules
+
+- Never truncate the shared snapshots table.
+- Never commit database credentials or service account keys.
+- Test schema and ingestion changes locally before cloud deployment.
+- Coordinate cloud infrastructure changes with the team.
+- Preserve both historical and live observations.
+

@@ -8,4 +8,8 @@ pandas
 streamlit
 pydeck
 python-dotenv
+feat/secretmanager
 google-cloud-secret-manager
+cloud-sql-python-connector[psycopg]
+huggingface-hub
+
