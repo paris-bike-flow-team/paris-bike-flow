@@ -20,6 +20,7 @@ import psycopg
 from google.oauth2 import service_account
 from google.cloud.sql.connector import Connector
 from huggingface_hub import HfApi, hf_hub_download
+from google.cloud import secretmanager
 
 # ------------- configuration -------------
 KEY_PATH = "key.json"     # the JSON key you generated
@@ -36,6 +37,12 @@ COLUMNS = [
     "last_reported", "is_installed", "is_renting", "is_returning",
 ]
 
+def get_db_password() -> str:
+    """Fetch the DB password from Secret Manager (SA's own access)."""
+    client = secretmanager.SecretManagerServiceClient()
+    name = "projects/concise-voice-512811-s1/secrets/velib-db-password/versions/latest"
+    return client.access_secret_version(request={"name": name}).payload.data.decode()
+
 
 def get_connection():
     """Cloud SQL connection via the in-process Connector tunnel.
@@ -51,7 +58,7 @@ def get_connection():
         f"{PROJECT}:{REGION}:{INSTANCE}",
         "psycopg",
         user="postgres",
-        password=DB_PASSWORD,
+        password=get_db_password(),
         db=DB,
     )
 
