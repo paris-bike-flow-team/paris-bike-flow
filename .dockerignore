@@ -9,6 +9,10 @@
 !.env.example
 *.json.key
 *.pem
+**/service-account*.json
+**/*credentials*.json
+**/*-key.json
+**/secrets/
 
 # Python environments
 .venv/
