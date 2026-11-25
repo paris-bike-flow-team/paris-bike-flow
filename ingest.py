@@ -9,16 +9,14 @@
 # ~59M-row backfill shows progress, uses bounded memory, and can resume
 # after an interruption instead of restarting from zero.
 #
-# poetry add "cloud-sql-python-connector[psycopg]" polars huggingface_hub
-
+# Install dependencies: pip install -r requirements.txt
 import io
-from pathlib import Path
 import os
+from pathlib import Path
 
 import polars as pl
-import psycopg
-from google.oauth2 import service_account
 from google.cloud.sql.connector import Connector
+from google.oauth2 import service_account
 from huggingface_hub import HfApi, hf_hub_download
 
 # ------------- configuration -------------
@@ -29,7 +27,7 @@ INSTANCE = "velib-db"
 DB = "velib"
 HF_REPO = "angelosaadeh/velib"
 DB_PASSWORD = os.environ["DB_PASSWORD"]
-SCHEMA_FILE = Path(__file__).parent / "schema.sql"
+SCHEMA_FILE = Path(__file__).parent / "database" / "schema.sql"
 
 COLUMNS = [
     "src_ts", "station_id", "bikes", "docks", "mechanical", "ebike",
@@ -86,23 +84,39 @@ def apply_schema(conn):
 
 
 def copy_file(conn, path):
-    """COPY one day's parquet into snapshots: its own transaction.
-
-    ~2M rows / ~150MB CSV per file. Interrupted COPY rolls back entirely
-    (atomic), so a failed file never leaves partial data behind.
-    """
+    """Bulk load one daily file while safely skipping duplicates."""
     df = pl.read_parquet(path).select(COLUMNS)
     buf = io.BytesIO()
     df.write_csv(buf)
 
-    with conn.cursor() as cur:
+    columns = ", ".join(COLUMNS)
+
+    with conn.transaction(), conn.cursor() as cur:
+        # Create a temporary staging table.
+        cur.execute("""
+            CREATE TEMP TABLE staging_snapshots
+            (LIKE public.snapshots)
+            ON COMMIT DROP
+        """)
+
+        # Bulk load data into the staging table.
         with cur.copy(
-            f"COPY snapshots ({', '.join(COLUMNS)}) "
-            f"FROM STDIN WITH (FORMAT csv, HEADER true)"
+            f"COPY staging_snapshots ({columns}) "
+            "FROM STDIN WITH (FORMAT csv, HEADER true)"
         ) as copy:
             copy.write(buf.getvalue())
-    conn.commit()
-    return df.height
+
+        # Insert only new observations.
+        cur.execute(f"""
+            INSERT INTO public.snapshots ({columns})
+            SELECT {columns}
+            FROM staging_snapshots
+            ON CONFLICT (station_id, src_ts) DO NOTHING
+        """)
+
+        inserted = cur.rowcount
+
+    return inserted
 
 
 def main():
@@ -113,18 +127,19 @@ def main():
     try:
         apply_schema(conn)
 
-        total = 0
-        for i, path in enumerate(local_paths, 1):
-            n = copy_file(conn, path)
-            total += n
-            print(f"  [{i}/{len(local_paths)}] {path}: {n:,} rows committed")
+        total_inserted = 0
 
-        # sanity check: count in DB should match what we sent
-        with conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) FROM snapshots")
-            n_db = cur.fetchone()[0]
-        print(f"DB now holds {n_db:,} rows")
-        assert n_db >= total, "row count mismatch after ingest"
+        for i, path in enumerate(local_paths, 1):
+            inserted = copy_file(conn, path)
+            total_inserted += inserted
+
+            print(
+                f"[{i}/{len(local_paths)}] {path}: "
+                f"{inserted:,} new rows inserted"
+            )
+
+        print(f"Total new rows inserted: {total_inserted:,}")
+
     finally:
         conn.close()
 
