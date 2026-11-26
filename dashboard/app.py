@@ -17,7 +17,4 @@ page = st.radio("Explore", ["Live map", "History"], horizontal=True, label_visib
 if page == "History":
     render_history()
 else:
-    try:
-        render_live_dashboard()
-    except Exception:
-        st.error("Live data is temporarily unavailable. Check the database connection and refresh.")
+    render_live_dashboard()
