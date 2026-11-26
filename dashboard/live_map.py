@@ -34,18 +34,32 @@ def create_live_map(df: pd.DataFrame) -> pdk.Deck:
         get_position="[longitude, latitude]",
         get_fill_color="color",
         get_radius=60,
-        radius_min_pixels=3,
-        radius_max_pixels=12,
+        radius_min_pixels=8 if len(map_df) <= 10 else 3,
+        radius_max_pixels=18 if len(map_df) <= 10 else 12,
         pickable=True,
         auto_highlight=True,
     )
 
+    if len(map_df) == 1:
+        latitude = float(map_df["latitude"].iloc[0])
+        longitude = float(map_df["longitude"].iloc[0])
+        zoom = 15
+    elif 1 < len(map_df) <= 10:
+        latitude = float(map_df["latitude"].mean())
+        longitude = float(map_df["longitude"].mean())
+        zoom = 12
+    else:
+        latitude = 48.8566
+        longitude = 2.3522
+        zoom = 11
+
     view_state = pdk.ViewState(
-        latitude=48.8566,
-        longitude=2.3522,
-        zoom=11,
+        latitude=latitude,
+        longitude=longitude,
+        zoom=zoom,
         pitch=0,
     )
+    
 
     tooltip = {
         "text": (
