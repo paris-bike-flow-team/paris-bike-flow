@@ -1,33 +1,28 @@
-# ingest.py
-# Ingests Velib parquet snapshots into Cloud SQL PostgreSQL.
-#
-# Auth: the service-account JSON key opens the Cloud SQL Connector tunnel
-# in-process (no proxy needed); the PostgreSQL login is a normal
-# postgres user + password.
-#
-# Loads file by file: each day's parquet is its own COPY + commit, so a
-# ~59M-row backfill shows progress, uses bounded memory, and can resume
-# after an interruption instead of restarting from zero.
-#
-# Install dependencies: pip install -r requirements.txt
+# Auth: Application Default Credentials (ADC) authenticate
+# both Cloud SQL Connector and Google Secret Manager.
+# Locally, ADC uses securely configured credentials.
+# On GCP, ADC can use the VM's attached service account.
+# The PostgreSQL password is retrieved from Secret Manager.
+
 import io
-import os
+from contextlib import contextmanager
 from pathlib import Path
 
 import polars as pl
-from google.cloud.sql.connector import Connector
-from google.oauth2 import service_account
-from huggingface_hub import HfApi, hf_hub_download
 from google.cloud import secretmanager
+from google.cloud.sql.connector import Connector
+from huggingface_hub import HfApi, hf_hub_download
 
 # ------------- configuration -------------
-KEY_PATH = "key.json"     # the JSON key you generated
 PROJECT = "concise-voice-512811-s1"
 REGION = "europe-north1"
 INSTANCE = "velib-db"
 DB = "velib"
 HF_REPO = "angelosaadeh/velib"
-SCHEMA_FILE = Path(__file__).parent / "schema.sql"
+
+SCHEMA_FILE = Path(__file__).parent / "database" / "schema.sql"
+
+
 
 COLUMNS = [
     "src_ts", "station_id", "bikes", "docks", "mechanical", "ebike",
@@ -35,29 +30,33 @@ COLUMNS = [
 ]
 
 def get_db_password() -> str:
-    """Fetch the DB password from Secret Manager (SA's own access)."""
+    """Fetch the database password from Secret Manager using ADC."""
     client = secretmanager.SecretManagerServiceClient()
-    name = "projects/concise-voice-512811-s1/secrets/velib-db-password/versions/latest"
-    return client.access_secret_version(request={"name": name}).payload.data.decode()
 
-
-def get_connection():
-    """Cloud SQL connection via the in-process Connector tunnel.
-
-    The SA key authenticates the tunnel; postgres/password finishes the
-    database login. (Passwordless alternative: create an IAM
-    service-account DB user on the instance and connect with
-    enable_iam_auth=True — not used in this project.)
-    """
-    creds = service_account.Credentials.from_service_account_file(KEY_PATH)
-    connector = Connector(credentials=creds)
-    return connector.connect(
-        f"{PROJECT}:{REGION}:{INSTANCE}",
-        "psycopg",
-        user="postgres",
-        password=get_db_password(),
-        db=DB,
+    name = (
+        f"projects/{PROJECT}/secrets/"
+        "velib-db-password/versions/latest"
     )
+
+    return client.access_secret_version(
+        request={"name": name}
+    ).payload.data.decode()
+
+
+@contextmanager
+def get_connection():
+    """Connect to Cloud SQL using ADC and a Secret Manager password."""
+    with (
+        Connector() as connector,
+        connector.connect(
+            f"{PROJECT}:{REGION}:{INSTANCE}",
+            "psycopg",
+            user="postgres",
+            password=get_db_password(),
+            db=DB,
+        ) as conn,
+    ):
+        yield conn
 
 
 def download_snapshot_files():
@@ -129,8 +128,7 @@ def main():
     local_paths = download_snapshot_files()
     print(f"Ingesting {len(local_paths)} snapshot files from {HF_REPO}")
 
-    conn = get_connection()
-    try:
+    with get_connection() as conn:
         apply_schema(conn)
 
         total_inserted = 0
@@ -145,9 +143,6 @@ def main():
             )
 
         print(f"Total new rows inserted: {total_inserted:,}")
-
-    finally:
-        conn.close()
 
 
 if __name__ == "__main__":
