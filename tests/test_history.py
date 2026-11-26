@@ -51,7 +51,7 @@ def test_history_ui_empty_and_connection_failure():
 
 def test_history_ui_metrics_and_station_filter():
     stations = pd.DataFrame({"station_id": [1, 2], "name": ["A", "B"]})
-    bounds = pd.DataFrame({"first_ts": [1767261600], "last_ts": [1767265200]})
+    bounds = pd.DataFrame({"first_ts": [1764604800], "last_ts": [1767265200]})
     hourly = pd.DataFrame({
         "hour_start": pd.to_datetime(["2026-01-01T10:00Z", "2026-01-01T11:00Z"]),
         "avg_bikes": [10., 20.], "min_bikes": [8, 20], "max_bikes": [12, 20],
@@ -64,11 +64,19 @@ def test_history_ui_metrics_and_station_filter():
         app = AppTest.from_string("from dashboard.history import render_history\nrender_history()").run()
         assert not app.exception
         assert not app.error
-        assert app.metric[0].value == "4"
-        assert app.metric[1].value == "13.3"
+        assert {m.label: m.value for m in app.metric} == {
+            "Average bikes": "13.3", "Minimum bikes": "8", "Maximum bikes": "20",
+        }
+        assert {h.value for h in app.subheader} >= {"Hourly bike availability", "Mechanical vs electric bikes", "Available docks over time"}
+        assert app.get("download_button")[0].label == "Download hourly CSV"
         app.selectbox[0].select(2).run()
         assert not app.exception
         assert query.call_args.args[0] == 2
+        app.radio[0].set_value("Latest day").run()
+        assert query.call_args.args[1:] == (date(2026, 1, 1), date(2026, 1, 1))
+        app.radio[0].set_value("Custom").run()
+        app.date_input[0].set_value((date(2025, 12, 31), date(2026, 1, 1))).run()
+        assert query.call_args.args[1:] == (date(2025, 12, 31), date(2026, 1, 1))
 
 
 def test_unified_app_switches_to_history():
