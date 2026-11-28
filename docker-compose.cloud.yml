@@ -1,10 +1,38 @@
-# Paris Bike Flow — Cloud deployment
-# Operational database: Google Cloud SQL
-# Analytics database: BigQuery (separate integration)
+# ============================================================
+# PARIS BIKE FLOW — GOOGLE CLOUD DEPLOYMENT
+# ============================================================
+#
+# Deployment target: Google Compute Engine virtual machine.
+# Shared database: Google Cloud SQL for PostgreSQL.
+#
+# Both live observations and historical analytics use PostgreSQL.
+# BigQuery remains a potential future analytics integration.
+#
+# All application services share the Docker Compose network.
+# Database connections are routed through Cloud SQL Auth Proxy.
+#
+# The dashboard and RabbitMQ management interface are published
+# only on the host loopback interface.
+# Remote access can be provided through SSH port forwarding.
+#
+# Related architecture decisions:
+#   ADR-002: RabbitMQ delivery semantics.
+#   ADR-008: Unified PostgreSQL storage.
+#   ADR-009: Cloud deployment.
+#   ADR-010: Streamlit visualization.
+#
+# See docs/DEPLOYMENT.md and docs/RUNBOOK.md.
+# ============================================================
 
 services:
 
   # 1. Cloud SQL Auth Proxy
+  # Provides authenticated, encrypted connectivity to Cloud SQL.
+  # Requires authorized Google Cloud credentials.
+  # PostgreSQL authentication is still required separately.
+  # Port 5432 is accessible within the Compose network.
+  # No database port is published directly on the VM host.
+  # KNOWN LIMITATION: No proxy readiness health check is configured.
   cloud-sql-proxy:
     image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.1
 
@@ -16,6 +44,10 @@ services:
     restart: unless-stopped
 
   # 2. RabbitMQ message broker
+  # Decouples API collection from PostgreSQL ingestion.
+  # Broker data is stored in a persistent named volume.
+  # AMQP traffic remains inside the Compose network.
+  # The management interface is restricted to host loopback.
   rabbitmq:
     image: rabbitmq:3.13-management
 
@@ -42,6 +74,9 @@ services:
     restart: unless-stopped
 
   # 3. Producer — Velib API to RabbitMQ
+  # Builds the shared cloud application image.
+  # Collects and publishes station snapshots at a configurable interval.
+  # Waits for RabbitMQ to pass its startup health check.
   producer:
     build:
       context: .
@@ -65,6 +100,10 @@ services:
     restart: unless-stopped
 
   # 4. Consumer — RabbitMQ to Cloud SQL
+  # Consumes RabbitMQ messages and persists observations in Cloud SQL.
+  # Uses the proxy service name as its PostgreSQL hostname.
+  # Proxy startup does not guarantee database readiness.
+  # The restart policy supports recovery after process termination.
   consumer:
     image: paris-bike-flow:cloud
 
@@ -92,6 +131,11 @@ services:
     restart: unless-stopped
 
   # 5. Streamlit — live map and historical charts
+  # Main Streamlit entry point for live and historical visualization.
+  # Queries Cloud SQL through the same proxy as the consumer.
+  # KNOWN LIMITATION: Consumer and dashboard currently receive
+  # the same database credentials from the Compose environment.
+  # The dashboard port is restricted to host loopback.
   dashboard:
     image: paris-bike-flow:cloud
 
@@ -122,5 +166,8 @@ services:
 
     restart: unless-stopped
 
+# Persistent RabbitMQ storage on the deployment VM.
+# Cloud SQL data is managed separately from Docker volumes.
+# WARNING: Removing this volume deletes locally persisted broker data.
 volumes:
   rabbitmq_cloud_data:
