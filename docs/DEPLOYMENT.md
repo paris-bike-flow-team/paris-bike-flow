@@ -504,7 +504,7 @@ PostgreSQL is hosted independently using Google Cloud SQL.
 
 | Resource | Reference value |
 |---|---|
-| Google Cloud project | concise-voice-512811-s1 |
+| Google Cloud project | YOUR_PROJECT_ID |
 | Compute Engine VM | paris-bike-flow-vm |
 | Cloud SQL instance | velib-db |
 | Database name | velib |
