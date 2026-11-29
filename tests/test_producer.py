@@ -17,7 +17,7 @@ def test_create_snapshot():
 
     snapshot = create_snapshot(stations)
 
-    assert snapshot["source"] == "live"
+    assert set(snapshot.keys()) == {"observed_at", "stations"}
     assert snapshot["stations"] == stations
     assert len(snapshot["stations"]) == 2
     assert datetime.fromisoformat(snapshot["observed_at"]).tzinfo is not None
