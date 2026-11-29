@@ -109,6 +109,38 @@ Source:
 
 https://huggingface.co/datasets/angelosaadeh/velib
 
+### Data Licensing and Attribution
+
+The external datasets used in Paris Bike Flow are attributed as follows:
+
+**Live data**
+
+- Provider: Vélib' Métropole (Smovengo / Syndicat Autolib' et Vélib' Métropole).
+- Source: [Official Vélib' Métropole Open Data](https://www.velib-metropole.fr/donnees-open-data-gbfs-du-service-velib-metropole).
+- Licence: Etalab Licence Ouverte, as identified in the historical dataset documentation.
+- Data update timestamps are preserved in the `src_ts` field.
+
+**Historical data**
+
+- Dataset: Vélib' Métropole station status, every minute (unofficial).
+- Author: [Angelo Saadeh](https://www.angelosaadeh.fr).
+- Source: [Hugging Face Dataset](https://huggingface.co/datasets/angelosaadeh/velib).
+- Licence: [Etalab Open Licence 2.0](https://www.etalab.gouv.fr/wp-content/uploads/2018/11/open-licence.pdf).
+- Licence documentation accessed: 2026-11-29.
+- Original data sources: Vélib' Métropole GBFS feeds and Base Adresse Nationale (BAN), with address enrichment through the IGN Géoplateforme geocoding service.
+- Historical test fixture date: 2026-10-28.
+- Test fixture integrity: verified on 2026-11-29 by comparing
+  SHA-256 checksums against the original Hugging Face file.
+
+**Data transformations**
+
+Paris Bike Flow ingests, validates and stores station observations in PostgreSQL and produces hourly aggregations and analytical visualisations.
+
+External datasets remain subject to their respective licences, independently of the project's software licence.
+
+Paris Bike Flow is an independent educational project and is not affiliated with or endorsed by Vélib' Métropole, Smovengo or the historical dataset author.
+
+
 ## 5. System Architecture
 
 The system separates live streaming from historical batch ingestion while using a shared PostgreSQL database.
