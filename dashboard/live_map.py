@@ -1,9 +1,38 @@
+"""Render interactive geographic visualizations of Vélib' stations.
+
+Uses Pydeck to display station locations, rental availability and
+station-level freshness information.
+
+Map colors represent bike availability and station operational status,
+rather than data freshness.
+
+Related architecture decisions:
+    ADR-008: Unified PostgreSQL storage.
+    ADR-010: Streamlit visualization.
+"""
+
 import pandas as pd
 import pydeck as pdk
 
 
 def get_station_color(row):
-    """Assign a map color based on rental availability."""
+    """Assign a map color based on rental availability.
+
+    Args:
+        row: Station observation containing installation status,
+            rental status and available bike count.
+
+    Returns:
+        list: RGBA color values (red, green, blue, alpha).
+
+    Color classification:
+        Grey: Station unavailable or required status data missing.
+        Red: No available bikes.
+        Orange: Fewer than five available bikes.
+        Green: Five or more available bikes.
+
+    Operational status takes precedence over bike availability.
+    """
     if (
         pd.isna(row["is_installed"])
         or pd.isna(row["is_renting"])
@@ -23,11 +52,25 @@ def get_station_color(row):
 
 
 def create_live_map(df: pd.DataFrame) -> pdk.Deck:
-    """Create an interactive station availability map."""
+    """Create an interactive station availability map.
+
+    Args:
+        df: Station observations containing geographic coordinates,
+            availability metrics and freshness information.
+
+    Returns:
+        pdk.Deck: Interactive map configuration with station markers,
+            initial viewport and station-level tooltips.
+
+    Stations with missing coordinates are excluded from visualization.
+    Marker sizing and initial zoom depend on the number of displayed
+    stations.
+    """
     map_df = df.dropna(subset=["latitude", "longitude"]).copy()
 
     map_df["color"] = map_df.apply(get_station_color, axis=1)
 
+    # Use larger markers for small station selections to improve readability.
     layer = pdk.Layer(
         "ScatterplotLayer",
         data=map_df,
@@ -40,6 +83,8 @@ def create_live_map(df: pd.DataFrame) -> pdk.Deck:
         auto_highlight=True,
     )
 
+    # Focus on individual stations or small selections; otherwise,
+    # use a city-level view centered on Paris.
     if len(map_df) == 1:
         latitude = float(map_df["latitude"].iloc[0])
         longitude = float(map_df["longitude"].iloc[0])
@@ -61,6 +106,8 @@ def create_live_map(df: pd.DataFrame) -> pdk.Deck:
     )
     
 
+    # Expose availability and freshness information without
+    # requiring users to leave the map.
     tooltip = {
         "text": (
             "{station_name}\n"
