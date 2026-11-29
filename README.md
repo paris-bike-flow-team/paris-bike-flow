@@ -119,7 +119,9 @@ The external datasets used in Paris Bike Flow are attributed as follows:
 - Source: [Official Vélib' Métropole Open Data](https://www.velib-metropole.fr/donnees-open-data-gbfs-du-service-velib-metropole).
 - Licence: [Etalab Open Licence 2.0](https://www.etalab.gouv.fr/wp-content/uploads/2018/11/open-licence.pdf), confirmed by the official Vélib' Métropole Open Data documentation.
 - Licence documentation accessed: 2026-11-29.
-- Data update timestamps are preserved in the `src_ts` field.
+- Live collection timestamps are stored in `src_ts`.
+- Original station-reported update timestamps are preserved in `last_reported`.
+- For historical observations, `src_ts` represents the original API feed update time.
 
 **Historical data**
 
