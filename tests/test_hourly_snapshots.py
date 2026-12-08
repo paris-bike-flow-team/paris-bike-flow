@@ -10,6 +10,7 @@ from dashboard.history_queries import HOURLY_QUERY, date_bounds
 
 
 def test_dashboard_connection_is_read_only(monkeypatch):
+    """Use the disposable connection to verify UTC and rejection of a write statement."""
     dsn = os.getenv("TEST_DATABASE_URL")
     if not dsn:
         pytest.skip("Set TEST_DATABASE_URL to a disposable database")
@@ -22,6 +23,7 @@ def test_dashboard_connection_is_read_only(monkeypatch):
 
 @pytest.fixture
 def conn():
+    """Yield a connection with a fresh snapshots table and roll back the test data."""
     dsn = os.getenv("TEST_DATABASE_URL")
     if not dsn:
         pytest.skip("Set TEST_DATABASE_URL to an empty disposable database")
@@ -34,8 +36,11 @@ def conn():
 
 
 def test_hourly_sql_boundaries_nulls_isolation_and_repeat(conn):
+    """Exercise hourly grouping, station isolation and repeat reads on real PostgreSQL."""
     start, end = date_bounds(date(2026, 1, 1), date(2026, 1, 1))
     rows = [
+        # Deliberately include values outside the range, another station, a
+        # measured zero, null readings and a completely unobserved hour.
         (start - 1, 1, 99, 99, 99, 99),
         (start, 1, 10, 20, 7, 3),
         (start + 3599, 1, 20, 10, 15, 5),
@@ -48,6 +53,7 @@ def test_hourly_sql_boundaries_nulls_isolation_and_repeat(conn):
     with conn.cursor() as cursor:
         cursor.executemany("INSERT INTO public.snapshots (src_ts, station_id, bikes, docks, mechanical, ebike) VALUES (%s,%s,%s,%s,%s,%s)", rows)
     params = {"station_id": 1, "start_ts": start, "end_ts": end}
+    # A non-UTC session still yields the same absolute epoch-hour buckets.
     conn.execute("SET LOCAL TIME ZONE 'Asia/Kathmandu'")
     result = conn.execute(HOURLY_QUERY, params).fetchall()
     assert len(result) == 3

@@ -9,6 +9,11 @@ from dashboard.history_queries import (
 
 
 def render_history():
+    """Render the station and period controls, availability charts and hourly CSV.
+
+    Streamlit reruns the selection on interaction. Empty inputs or results
+    produce explanatory messages; database failures show a generic error.
+    """
     st.subheader("Station history")
     st.caption("Explore hourly bike and dock availability. All dates and hours are UTC.")
     if st.button("Refresh history"):
@@ -28,6 +33,7 @@ def render_history():
             return
         first = pd.Timestamp(int(bounds["first_ts"]), unit="s", tz="UTC").date()
         last = pd.Timestamp(int(bounds["last_ts"]), unit="s", tz="UTC").date()
+        # Anchor presets to this station's last reading, including archived periods.
         st.caption(f"Available observations: {first} to {last}")
         period = st.radio("Period", ["Latest day", "Last 7 days", "Last 30 days", "Custom"],
                           index=1, horizontal=True, help="Relative to the latest reading at this station.")
@@ -45,6 +51,7 @@ def render_history():
             days = {"Latest day": 1, "Last 7 days": 7, "Last 30 days": 30}[period]
             start, end = max(first, last - timedelta(days=days - 1)), last
         st.caption(f"Showing {start} through {end} (UTC)")
+        # Validate both inclusive UI dates before the data query.
         try:
             date_bounds(start, end)
         except ValueError as exc:
@@ -58,6 +65,7 @@ def render_history():
         grid = hourly_grid(df, start, end)
         count = int(df.observation_count.sum())
         samples = df.bike_sample_count.sum()
+        # Weight each hourly mean by its valid bike readings for the period card.
         weighted = (df.avg_bikes * df.bike_sample_count).sum() / samples if samples else None
         minimum = df.min_bikes.min()
         maximum = df.max_bikes.max()
@@ -78,6 +86,7 @@ def render_history():
         with types:
             st.subheader("Mechanical vs electric bikes")
             st.caption("For each UTC hour of day, compare the mean of its available hourly averages.")
+            # Each observed hourly mean has equal weight within its UTC clock hour.
             by_hour = grid[["avg_mechanical", "avg_ebike"]].groupby(grid.index.hour).mean()
             by_hour.index = by_hour.index.map(lambda hour: f"{hour:02d}:00")
             st.bar_chart(by_hour.rename(columns={"avg_mechanical": "Mechanical", "avg_ebike": "Electric"}),
@@ -91,6 +100,7 @@ def render_history():
         st.caption("Missing readings are excluded from averages. Missing hours remain empty, not zero. "
                    "The shared dataset combines historical and live observations without source labels.")
         with st.expander("Hourly data and CSV export"):
+            # Export the observed SQL rows. The display grid also contains missing hours.
             st.dataframe(df, hide_index=True, use_container_width=True)
             st.download_button("Download hourly CSV", df.to_csv(index=False).encode(),
                                file_name=f"station-{station_id}-{start}-{end}.csv", mime="text/csv")

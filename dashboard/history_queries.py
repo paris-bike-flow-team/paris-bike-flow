@@ -11,7 +11,11 @@ MAX_DAYS = 31
 
 
 def date_bounds(start, end):
-    """UI dates include both days; SQL range is half-open in UTC."""
+    """Convert two inclusive calendar dates to UTC Unix-second bounds.
+
+    Return midnight on the start date and midnight after the end date.
+    Raise ValueError for reversed dates or a selection longer than 31 days.
+    """
     if end < start or (end - start).days >= MAX_DAYS:
         raise ValueError("Choose an ordered date range of at most 31 days.")
     return (
@@ -22,11 +26,17 @@ def date_bounds(start, end):
 
 @st.cache_data(ttl=300, max_entries=16, show_spinner=False)
 def get_stations():
+    """Return station IDs and names ordered for the picker, cached for five minutes."""
     return query_frame("SELECT station_id, name FROM public.stations ORDER BY name, station_id")
 
 
 @st.cache_data(ttl=300, max_entries=256, show_spinner=False)
 def get_station_bounds(station_id):
+    """Return one row with the first and last epoch seconds for a station ID.
+
+    Both values are SQL NULL when the station has no snapshots. The UI uses
+    these endpoints to limit its date picker and anchor the period presets.
+    """
     # Two bounded index probes avoid scanning the historical backfill.
     return query_frame("""
         SELECT
@@ -39,6 +49,11 @@ def get_station_bounds(station_id):
 
 @st.cache_data(ttl=60, max_entries=256, show_spinner=False)
 def get_hourly(station_id, start, end):
+    """Fetch observed hours for one station and two inclusive dates.
+
+    Cache this selection for 60 seconds. Return UTC hour_start timestamps and
+    numeric metrics and counts in chronological order for display and export.
+    """
     start_ts, end_ts = date_bounds(start, end)
     df = query_frame(HOURLY_QUERY, {
         "station_id": int(station_id), "start_ts": start_ts, "end_ts": end_ts,
@@ -50,6 +65,12 @@ def get_hourly(station_id, start, end):
 
 
 def hourly_grid(df, start, end):
+    """Align the hourly result with every UTC hour in the selected date range.
+
+    Return a chart DataFrame indexed by hour_start. Reindexing introduces
+    missing values for unobserved hours and preserves recorded zeros. The
+    observed-hours input stays available for the CSV and coverage count.
+    """
     start_ts, end_ts = date_bounds(start, end)
     index = pd.date_range(pd.Timestamp(start_ts, unit="s", tz="UTC"),
                           pd.Timestamp(end_ts, unit="s", tz="UTC"),
