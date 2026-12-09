@@ -1,9 +1,34 @@
+# ============================================================
+# PARIS BIKE FLOW — LOCAL DEVELOPMENT ENVIRONMENT
+# ============================================================
+#
+# Service profiles:
+#   Default: PostgreSQL and RabbitMQ infrastructure.
+#   app: Producer, consumer and Streamlit dashboard.
+#   historical: Legacy historical loader configuration.
+#
+# Services communicate using Docker service names.
+# Published host ports are restricted to the loopback interface.
+#
+# Credentials are supplied through environment variables.
+# See .env.example for configuration placeholders.
+#
+# For cloud deployment, use docker-compose.cloud.yml.
+#
+# Related documentation:
+#   docs/ARCHITECTURE.md
+#   docs/DEPLOYMENT.md
+#   docs/RUNBOOK.md
+# ============================================================
+
 
 services:
 
   # ==========================================
   # 1. PostgreSQL — shared database
   # ==========================================
+  # Shared local database for live and historical observations.
+  # Initialization scripts run during initial database setup.
   postgres:
     image: postgres:17
     restart: unless-stopped
@@ -19,6 +44,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./database/stations_schema.sql:/docker-entrypoint-initdb.d/02-stations.sql:ro
 
     healthcheck:
       test:
@@ -31,6 +57,8 @@ services:
   # ==========================================
   # 2. RabbitMQ — live message broker
   # ==========================================
+  # Decouples live data collection from database ingestion.
+  # The named volume preserves broker data across container recreation.
   rabbitmq:
     image: rabbitmq:3.13-management
     restart: unless-stopped
@@ -59,6 +87,8 @@ services:
   # ==========================================
   # 3. Producer — Velib API to RabbitMQ
   # ==========================================
+  # Polls the source API and publishes station snapshots.
+  # Builds the shared development image.
   producer:
     build:
       context: .
@@ -87,6 +117,8 @@ services:
   # ==========================================
   # 4. Consumer — RabbitMQ to PostgreSQL
   # ==========================================
+  # Consumes snapshots and writes observations to PostgreSQL.
+  # Waits for PostgreSQL and RabbitMQ health checks.
   consumer:
     image: paris-bike-flow:dev
 
@@ -118,6 +150,10 @@ services:
   # ==========================================
   # 5. Historical loader — Parquet to PostgreSQL
   # ==========================================
+  # KNOWN LIMITATION: Legacy service configuration.
+  # The historical/loader.py entry point is outdated.
+  # Historical ingestion is implemented in ingest.py.
+  # Do not use this profile until its configuration is reconciled.
   historical-loader:
     image: paris-bike-flow:dev
 
@@ -145,6 +181,8 @@ services:
   # ==========================================
   # 6. Streamlit — interactive dashboard
   # ==========================================
+  # Unified Streamlit application for live and historical visualization.
+  # Uses the local PostgreSQL database target.
   dashboard:
     image: paris-bike-flow:dev
 
@@ -156,6 +194,8 @@ services:
       - --server.port=8501
 
     environment:
+      PYTHONPATH: /app
+      POSTGRES_TARGET: local
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB}
@@ -177,6 +217,9 @@ services:
 # ==========================================
 # Persistent storage
 # ==========================================
+# Named volumes survive ordinary container removal.
+# WARNING: docker compose down -v removes these volumes
+# and their locally persisted data.
 volumes:
   postgres_data:
   rabbitmq_data:

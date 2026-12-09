@@ -1,4 +1,4 @@
-
+pytest
 requests
 pika
 psycopg[binary]
@@ -8,3 +8,7 @@ pandas
 streamlit
 pydeck
 python-dotenv
+google-cloud-secret-manager
+cloud-sql-python-connector[psycopg]
+huggingface-hub
+

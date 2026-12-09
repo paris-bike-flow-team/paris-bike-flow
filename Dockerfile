@@ -4,9 +4,10 @@
 # ============================================================
 #
 # Purpose:
-# Provide a consistent Python environment for all developers.
+# Provide a consistent Python environment for local development
+# and cloud deployment.
 #
-# This image will be used by:
+# Application components:
 #   1. Producer          - Velib API -> RabbitMQ
 #   2. Consumer          - RabbitMQ -> PostgreSQL
 #   3. Historical loader - Parquet files -> PostgreSQL
@@ -15,7 +16,8 @@
 # PostgreSQL and RabbitMQ use their own official Docker images.
 #
 # Each Python service uses this shared image but has a different
-# startup command defined in docker-compose.yml.
+# startup command defined in docker-compose.yml or
+# docker-compose.cloud.yml.
 # ============================================================
 
 
@@ -48,7 +50,8 @@ WORKDIR /app
 # 4. Install Python dependencies
 # ------------------------------------------------------------
 # Copy requirements.txt first to improve Docker layer caching.
-# Dependencies will not be reinstalled when only code changes.
+# Docker can reuse the dependency installation layer when
+# requirements.txt and preceding build layers remain unchanged.
 COPY requirements.txt .
 
 # Install all required Python libraries.
@@ -59,7 +62,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # ------------------------------------------------------------
 # 5. Create a non-root user
 # ------------------------------------------------------------
-# Running the application as a non-root user improves security.
+# Running the application as a non-root user reduces the risks
+# associated with elevated privileges inside the container.
 RUN useradd --create-home appuser
 
 
@@ -82,7 +86,7 @@ USER appuser
 # ------------------------------------------------------------
 # 8. Default startup command
 # ------------------------------------------------------------
-# This command is only a safe default.
+# The default command reports the installed Python version.
 #
 # Docker Compose overrides it for each Python service:
 #
@@ -93,10 +97,15 @@ USER appuser
 #   python streaming/consumer.py
 #
 # Historical loader:
-#   python historical/loader.py
+#   Historical ingestion is implemented in ingest.py.
+#   See the ingestion documentation for execution requirements.
 #
 # Dashboard:
 #   streamlit run dashboard/app.py
 #
-# These Python scripts will be implemented by the team.
+# Cloud deployment uses module-based startup commands for
+# the producer and consumer.
+#
+# See docs/DEPLOYMENT.md for deployment instructions and
+# docs/ARCHITECTURE.md for service responsibilities.
 CMD ["python", "--version"]
