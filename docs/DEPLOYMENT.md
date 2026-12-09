@@ -368,7 +368,7 @@ Station metadata is loaded using:
 
 The loader reads the repository CSV file:
 
-`tests/roman/data/stations.csv`
+`tests/data_exploration/data/stations.csv`
 
 CSV stands for Comma-Separated Values.
 
