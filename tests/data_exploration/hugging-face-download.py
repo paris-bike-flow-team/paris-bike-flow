@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pandas as pd
 
-# Le préfixe r permet d’écrire le chemin Windows tel quel.
-dossier = Path(r"C:\Users\roman\Documents\Python Projects\paris-bike-flow\tests\roman\data")
+# Resolve the data directory relative to this script.
+dossier = Path(__file__).resolve().parent / "data"
 
 # Lire les observations et convertir les horodatages à l’heure de Paris.
 day = pd.read_parquet(dossier / "hf-snapshots" / "2026-10-28.parquet")

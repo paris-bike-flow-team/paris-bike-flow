@@ -168,7 +168,7 @@ The station loader uses an UPSERT operation to insert or update station metadata
 
 Current CSV location:
 
-`tests/roman/data/stations.csv`
+`tests/data_exploration/data/stations.csv`
 
 Relocation to a dedicated reference data directory is tracked in a GitHub Issue and requires coordination with M3.
 

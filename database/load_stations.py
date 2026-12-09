@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from streaming.consumer import get_postgres_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-CSV_PATH = PROJECT_ROOT / "tests/roman/data/stations.csv"
+CSV_PATH = PROJECT_ROOT / "tests/data_exploration/data/stations.csv"
 
 
 def prepare_stations():
