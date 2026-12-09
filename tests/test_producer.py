@@ -47,7 +47,13 @@ def test_fetch_station_status():
 
 
 
-def test_publish_snapshot():
+def test_publish_snapshot(monkeypatch):
+    # Isolate the test from local RabbitMQ configuration
+    monkeypatch.setenv("RABBITMQ_USER", "test-user")
+    monkeypatch.setenv("RABBITMQ_PASSWORD", "test-only")
+    monkeypatch.setenv("RABBITMQ_HOST", "localhost")
+    monkeypatch.setenv("RABBITMQ_PORT", "5672")
+
     # Arrange: prepare a sample snapshot
     snapshot = {
         "observed_at": "2026-11-23T14:00:00+00:00",
@@ -57,8 +63,11 @@ def test_publish_snapshot():
         ],
     }
 
-    # Mock RabbitMQ so no real connection is made
-    with patch("streaming.producer.pika.BlockingConnection") as mock_connect:
+    # Prevent loading local settings and establishing a real connection
+    with (
+        patch("streaming.producer.load_dotenv"),
+        patch("streaming.producer.pika.BlockingConnection") as mock_connect,
+    ):
         mock_connection = mock_connect.return_value
         mock_channel = mock_connection.channel.return_value
 
