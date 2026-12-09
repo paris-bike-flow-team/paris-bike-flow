@@ -11,6 +11,7 @@ from dashboard.db import get_database_config
 
 
 def test_date_bounds_are_utc_and_end_exclusive():
+    """A single day ends at the next UTC midnight; reversed and 32-day spans fail."""
     assert date_bounds(date(2026, 1, 1), date(2026, 1, 1)) == (1767225600, 1767312000)
     with pytest.raises(ValueError):
         date_bounds(date(2026, 1, 2), date(2026, 1, 1))
@@ -19,6 +20,7 @@ def test_date_bounds_are_utc_and_end_exclusive():
 
 
 def test_missing_hours_are_not_zero():
+    """A single zero reading survives expansion to 24 hours; the next hour is missing."""
     frame = pd.DataFrame({"hour_start": pd.to_datetime(["2026-01-01T10:00Z"]), "avg_bikes": [0]})
     grid = hourly_grid(frame, date(2026, 1, 1), date(2026, 1, 1))
     assert len(grid) == 24
@@ -27,6 +29,7 @@ def test_missing_hours_are_not_zero():
 
 
 def test_cloud_config_uses_cloud_credentials(monkeypatch):
+    """Select the cloud endpoint from test environment values without a database call."""
     monkeypatch.setenv("POSTGRES_TARGET", "cloud")
     for key, value in {"HOST": "proxy", "PORT": "5433", "DB": "velib", "USER": "reader", "PASSWORD": "test-only"}.items():
         monkeypatch.setenv(f"CLOUD_POSTGRES_{key}", value)
@@ -37,6 +40,7 @@ def test_cloud_config_uses_cloud_credentials(monkeypatch):
 
 
 def test_history_ui_empty_and_connection_failure():
+    """Mock an empty catalog and a failure; the UI explains both and hides error details."""
     script = "from dashboard.history import render_history\nrender_history()"
     with patch("dashboard.history.get_stations", return_value=pd.DataFrame()):
         app = AppTest.from_string(script).run()
@@ -50,6 +54,7 @@ def test_history_ui_empty_and_connection_failure():
 
 
 def test_history_ui_metrics_and_station_filter():
+    """Use two hours with unequal sample counts to check the cards and user controls."""
     stations = pd.DataFrame({"station_id": [1, 2], "name": ["A", "B"]})
     bounds = pd.DataFrame({"first_ts": [1764604800], "last_ts": [1767265200]})
     hourly = pd.DataFrame({
@@ -80,6 +85,7 @@ def test_history_ui_metrics_and_station_filter():
 
 
 def test_unified_app_switches_to_history():
+    """With empty data on both pages, switching views renders the History empty state."""
     with patch("dashboard.live.get_latest_stations", return_value=pd.DataFrame(columns=[
         "snapshot_at", "last_reported_at"])), \
          patch("dashboard.history.get_stations", return_value=pd.DataFrame()):
