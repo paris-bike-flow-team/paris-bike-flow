@@ -12,6 +12,16 @@ From live bike-sharing data to actionable insights through cloud-based data engi
 ![Google Cloud](https://img.shields.io/badge/Google%20Cloud-Platform-4285F4)
 ![Status](https://img.shields.io/badge/Status-MVP%20Implemented-success)
 
+## 🎥 Project Demo
+
+Watch the demonstration of Paris Bike Flow, our end-to-end Data Engineering capstone project developed during the Le Wagon bootcamp.
+
+[![Paris Bike Flow – Project Demo](https://img.youtube.com/vi/pXrCY7GFp9Q/hqdefault.jpg)](https://www.youtube.com/watch?v=pXrCY7GFp9Q)
+
+[▶ Watch the project demo on YouTube](https://www.youtube.com/watch?v=pXrCY7GFp9Q)
+
+
+
 ## 1. Project Overview
 
 Paris Bike Flow is an end-to-end data engineering project that collects, processes, stores and visualizes bike-sharing availability across Paris.
